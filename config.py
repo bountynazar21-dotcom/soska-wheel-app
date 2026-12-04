@@ -44,7 +44,7 @@ WIN_CHANCE_PERCENT = float(
 # Версія призового фонду
 PRIZE_POOL_VERSION = os.getenv(
     "PRIZE_POOL_VERSION",
-    "five-prizes-1000-participants-v15",
+    "five-prizes-1000-participants-v16",
 )
 
 # 5 подарунків на 1000 учасників.
@@ -57,11 +57,11 @@ PRIZE_UNLOCK_SPINS = [
     936,
 ]
 
-# 27 листопада 2026 року о 08:00 за Києвом (UTC+2)
-CAMPAIGN_START_AT_UTC = "2026-11-27T06:00:00"
+# 4 грудня 2026 року о 09:00 за Києвом (UTC+2)
+CAMPAIGN_START_AT_UTC = "2026-12-04T07:00:00"
 
-# Завершення розіграшу: 27 листопада 2026 року о 21:00 за Києвом (UTC+2)
-CAMPAIGN_END_AT_UTC = "2026-11-27T19:00:00"
+# Завершення розіграшу: 4 грудня 2026 року о 21:00 за Києвом (UTC+2)
+CAMPAIGN_END_AT_UTC = "2026-12-04T19:00:00"
 
 # ПОРЯДОК СЕКТОРІВ — ЯК У wheel.js
 #
