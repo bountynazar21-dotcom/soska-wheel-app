@@ -716,6 +716,27 @@ async def deliver_beta_notifications(uid, notice):
                 logging.exception("Beta notification failed for %s", target)
         await asyncio.gather(send(uid, "ТЕСТ: результат прокрутки. Реальний приз або купон не видається."), *(send(aid, notice) for aid in ADMINS))
 
+
+def compact_notice(lead, heading, prize, extra=""):
+    from html import escape
+    safe = lambda value: escape(str(value or "—"))
+    username = "@" + str(lead.username).lstrip("@") if lead.username else "—"
+    return f"<b>{safe(heading)}</b>\n\nІмʼя: {safe(lead.name)}\nТелефон: {safe(lead.phone)}\nTelegram: {safe(username)}\nTelegram ID: {safe(lead.user_id)}\n\n<b>Результат: {safe(prize)}</b>\n{safe(extra)}\nЗаявка: №{lead.id}"
+
+async def send_admin_notice(notice):
+    bot, _ = get_bot_and_dispatcher()
+    async def send(aid):
+        try:
+            await asyncio.wait_for(bot.send_message(int(aid), notice), timeout=15)
+        except Exception:
+            logging.exception("Admin notification failed")
+    await asyncio.gather(*(send(aid) for aid in ADMINS))
+
+def queue_admin_notice(notice):
+    task = asyncio.create_task(send_admin_notice(notice))
+    _beta_notification_tasks.add(task)
+    task.add_done_callback(_beta_notification_tasks.discard)
+
 @router.post("/spin")
 async def weekly_spin(request: Request):
     data = await request.json()
@@ -758,7 +779,7 @@ async def weekly_spin(request: Request):
                     prize_name = escape(next(p["prize"] for p in WEEKLY_PRIZES if p["sector_index"] == sector))
                     count = db.query(AppSetting).filter(AppSetting.key.like(f"beta_spin:{session['id']}:%")).count()
                     local_time = now.replace(tzinfo=datetime.timezone.utc).astimezone(ZoneInfo("Europe/Kyiv")).strftime("%H:%M:%S")
-                    notice = f"🎰 <b>ТЕСТОВА ПРОКРУТКА</b>\n👤 Учасник: @{username}\n📱 Telegram ID: {uid}\n🎁 Випало: {prize_name}\n🕐 Час: {local_time} (Київ)\n📊 Прокруток у тесті: {count}\n⚠️ Без реального виграшу"
+                    notice = compact_notice(lead, f"🧪 Тестова прокрутка №{count}", next(p["prize"] for p in WEEKLY_PRIZES if p["sector_index"] == sector), "⚠️ Тестовий виграш")
                     task = asyncio.create_task(deliver_beta_notifications(uid, notice))
                     _beta_notification_tasks.add(task)
                     task.add_done_callback(_beta_notification_tasks.discard)
@@ -797,6 +818,8 @@ async def weekly_spin(request: Request):
                         bonus.used_at = now
                         db.add(Spin(username=lead.username,user_id=uid,prize="Без повторного купона",datetime=now))
                         db.commit()
+                        count = db.query(Spin).filter(Spin.datetime >= start, Spin.datetime < end).count()
+                        queue_admin_notice(compact_notice(lead, f"🔄 Бонусна прокрутка №{count}", "Без нового виграшу", "Купон уже отримано"))
                     return rejected("Цього разу подарунок не випав. Купон уже отримано.")
                 if not campaign.coupon_sequence or campaign.coupon_cursor >= len(campaign.coupon_sequence):
                     seq = ["4"]*3 + ["2"]*7
@@ -816,6 +839,10 @@ async def weekly_spin(request: Request):
                 bonus.used_at = now
             db.add(Spin(username=lead.username,user_id=uid,prize=prize,datetime=now))
             db.commit()
+            count = db.query(Spin).filter(Spin.datetime >= start, Spin.datetime < end).count()
+            awarded = db.query(WeeklyGift).filter(WeeklyGift.campaign_key == key, WeeklyGift.awarded_user_id.isnot(None)).count()
+            heading = f"🏆 ПЕРЕМОЖЕЦЬ №{count}" if gift else f"🌀 Нова прокрутка №{count}"
+            queue_admin_notice(compact_notice(lead, heading, prize, f"🎡 Спроба: {'бонусна' if bonus else 'звичайна'}\n📊 Подарунків: {awarded}/4"))
             if coupon:
                 try:
                     bot, _ = get_bot_and_dispatcher()
@@ -828,8 +855,7 @@ async def weekly_spin(request: Request):
                 try:
                     bot, _ = get_bot_and_dispatcher()
                     await bot.send_message(int(uid),f"Вітаємо! Твій подарунок: {prize}")
-                    for aid in ADMINS:
-                        await bot.send_message(aid,f"Переможець: {uid}, приз: {prize}")
+
                 except Exception:
                     logging.exception("Gift notification failed")
             return JSONResponse({"prize":prize,"sector_index":sector,"repeat":False,"message":""})
