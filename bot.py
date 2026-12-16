@@ -307,6 +307,43 @@ async def beta_stats(message: Message):
     await message.answer(result)
 
 
+
+@router.message(F.text.in_({"/stats", "/today", "/winners", "/coupons", "/health"}))
+async def admin_reports(message: Message):
+    if not is_admin_user(message.from_user.id):
+        return
+    from database import WeeklyGift, WeeklyCoupon, AppSetting, weekly_campaign_bounds
+    from sqlalchemy import text
+    from html import escape
+    key, start, end = weekly_campaign_bounds()
+    db = SessionLocal()
+    try:
+        command = message.text
+        spins = db.query(Spin).filter(Spin.datetime >= start, Spin.datetime < end)
+        gifts = db.query(WeeklyGift).filter_by(campaign_key=key)
+        coupons = db.query(WeeklyCoupon).filter_by(campaign_key=key)
+        if command == "/stats":
+            result = f"📊 Загальна статистика\nРеєстрацій: {db.query(Lead).count()}\nРеальних прокруток: {db.query(Spin).count()}"
+        elif command == "/today":
+            result = f"📅 Розіграш {key}\nПрокруток: {spins.count()}\nУчасників: {spins.with_entities(Spin.user_id).distinct().count()}\nПодарунків: {gifts.filter(WeeklyGift.awarded_user_id.isnot(None)).count()}/4\nКупонів: {coupons.count()}"
+        elif command == "/winners":
+            rows = gifts.filter(WeeklyGift.awarded_user_id.isnot(None)).all()
+            from config import WEEKLY_PRIZES
+            names = {p["sector_index"]:p["prize"] for p in WEEKLY_PRIZES}
+            result = "🏆 Переможці\n" + ("\n".join(f"{escape(names.get(g.sector_index, '?'))}: {g.awarded_user_id}" for g in rows) or "Поки немає")
+        elif command == "/coupons":
+            result = f"🎟 Купони {key}\nPOD: {coupons.filter_by(sector_index=4).count()}\nРідина: {coupons.filter_by(sector_index=2).count()}\nНе підтверджено доставку: {coupons.filter(WeeklyCoupon.delivered_at.is_(None)).count()}"
+        else:
+            db.execute(text("SELECT 1"))
+            paused = db.query(AppSetting).filter_by(key="weekly_paused").first()
+            result = f"🖥 Бот відповідає\nБаза даних: OK\nРозіграш: {'пауза' if paused and paused.value == '1' else 'дозволено за графіком'}"
+    except Exception:
+        logging.exception("Admin report failed")
+        result = "Не вдалося отримати статистику."
+    finally:
+        db.close()
+    await message.answer(result)
+
 @router.message(CommandStart(ignore_case=True))
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
