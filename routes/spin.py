@@ -763,6 +763,9 @@ async def weekly_spin(request: Request):
                     _beta_notification_tasks.add(task)
                     task.add_done_callback(_beta_notification_tasks.discard)
                     return JSONResponse({"prize":"ТЕСТ — без реального виграшу","sector_index":sector,"repeat":False,"message":"Тестова прокрутка"})
+            paused = db.query(AppSetting).filter_by(key="weekly_paused").first()
+            if paused and paused.value == "1" and not admin:
+                return rejected("Розіграш тимчасово призупинено.")
             key, start, end = weekly_campaign_bounds(now)
             if not admin and not start <= now < end:
                 return rejected("Розіграш щоп’ятниці з 09:00 до 20:00 за Києвом.")
