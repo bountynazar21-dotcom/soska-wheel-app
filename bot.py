@@ -380,6 +380,48 @@ async def admin_pause_confirm(callback: CallbackQuery):
         await callback.message.edit_text("Скасовано.")
     await callback.answer()
 
+
+@router.message(F.text == "/export")
+async def admin_export(message: Message):
+    if not is_admin_user(message.from_user.id):
+        return
+    import asyncio
+    from io import BytesIO
+    from aiogram.types import BufferedInputFile
+    def build():
+        from openpyxl import Workbook
+        from database import WeeklyGift, WeeklyCoupon
+        db = SessionLocal()
+        try:
+            wb = Workbook()
+            wb.remove(wb.active)
+            for title, model, fields in [
+                ("Реєстрації", Lead, ["id","user_id","username","name","phone","datetime"]),
+                ("Прокрутки", Spin, ["id","user_id","username","prize","datetime"]),
+                ("Подарунки", WeeklyGift, ["campaign_key","sector_index","awarded_user_id","awarded_at"]),
+                ("Купони", WeeklyCoupon, ["campaign_key","user_id","sector_index","issued_at","expires_at","delivered_at"]),
+            ]:
+                ws = wb.create_sheet(title)
+                ws.append(fields)
+                for row in db.query(model).yield_per(500):
+                    ws.append([getattr(row, field) for field in fields])
+                    for cell in ws[ws.max_row]:
+                        if isinstance(cell.value, str):
+                            cell.data_type = "s"
+                ws.freeze_panes = "A2"
+                ws.auto_filter.ref = ws.dimensions
+            output = BytesIO()
+            wb.save(output)
+            return output.getvalue()
+        finally:
+            db.close()
+    try:
+        data = await asyncio.to_thread(build)
+        await message.answer_document(BufferedInputFile(data, filename="soska_statistics.xlsx"))
+    except Exception:
+        logging.exception("Excel export failed")
+        await message.answer("Не вдалося сформувати Excel.")
+
 @router.message(CommandStart(ignore_case=True))
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
