@@ -750,6 +750,19 @@ async def weekly_spin(request: Request):
                         await bot.send_message(int(uid), "ТЕСТ: результат прокрутки. Реальний приз або купон не видається.")
                     except Exception:
                         logging.exception("Beta notification failed")
+                    from html import escape
+                    from zoneinfo import ZoneInfo
+                    lead = db.query(Lead).filter_by(user_id=uid).first()
+                    username = escape(str(lead.username or "без username"))
+                    prize_name = escape(next(p["prize"] for p in WEEKLY_PRIZES if p["sector_index"] == sector))
+                    count = db.query(AppSetting).filter(AppSetting.key.like(f"beta_spin:{session['id']}:%")).count()
+                    local_time = now.replace(tzinfo=datetime.timezone.utc).astimezone(ZoneInfo("Europe/Kyiv")).strftime("%H:%M:%S")
+                    notice = f"🎰 <b>ТЕСТОВА ПРОКРУТКА</b>\n👤 Учасник: @{username}\n📱 Telegram ID: {uid}\n🎁 Випало: {prize_name}\n🕐 Час: {local_time} (Київ)\n📊 Прокруток у тесті: {count}\n⚠️ Без реального виграшу"
+                    for aid in ADMINS:
+                        try:
+                            await bot.send_message(int(aid), notice)
+                        except Exception:
+                            logging.exception("Beta admin notification failed for %s", aid)
                     return JSONResponse({"prize":"ТЕСТ — без реального виграшу","sector_index":sector,"repeat":False,"message":"Тестова прокрутка"})
             key, start, end = weekly_campaign_bounds(now)
             if not admin and not start <= now < end:
