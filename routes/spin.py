@@ -732,7 +732,7 @@ async def weekly_spin(request: Request):
             if beta:
                 session = json.loads(beta.value)
                 if now < datetime.datetime.fromisoformat(session["ends"]):
-                    if uid not in session["users"] and not admin:
+                    if session["users"] and uid not in session["users"] and not admin:
                         return rejected("Зараз триває закритий тест.")
                     if db.bind.dialect.name == "postgresql":
                         from sqlalchemy import text
