@@ -307,7 +307,7 @@ async def beta_stats(message: Message):
     await message.answer(result)
 
 
-@router.message(CommandStart())
+@router.message(CommandStart(ignore_case=True))
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
 
@@ -544,10 +544,25 @@ def get_bot_and_dispatcher() -> tuple[Bot, Dispatcher]:
     return bot, dp
 
 
+
+async def configure_command_menu(bot_obj):
+    from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
+    await bot_obj.set_my_commands([BotCommand(command="start", description="Запустити бота")], scope=BotCommandScopeDefault())
+    commands = [BotCommand(command=name, description=description) for name, description in [["start","Запустити бота"],["stats","Загальна статистика"],["today","Поточний розіграш"],["winners","Список переможців"],["coupons","Статистика купонів"],["coupon_pod","Завантажити купон POD"],["coupon_liquid","Завантажити купон на рідину"],["export","Експорт Excel"],["pause","Призупинити розіграш"],["resume","Відновити розіграш"],["test_start","Запустити тестування"],["test_stop","Завершити тестування"],["test_stats","Статистика тестування"],["health","Технічний стан бота"]]]
+    for admin_id in ADMINS:
+        try:
+            await bot_obj.set_my_commands(commands, scope=BotCommandScopeChat(chat_id=int(admin_id)))
+        except TelegramAPIError:
+            logging.exception("Cannot configure admin command menu")
+
 async def run_bot():
     bot_obj, dp_obj = get_bot_and_dispatcher()
 
     try:
+        try:
+            await configure_command_menu(bot_obj)
+        except TelegramAPIError:
+            logging.exception("Cannot configure command menu")
         await dp_obj.start_polling(bot_obj)
 
     except TelegramAPIError as e:
