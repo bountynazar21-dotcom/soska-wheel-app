@@ -126,44 +126,18 @@ async def is_user_subscribed(bot: Bot, user_id: int) -> bool:
         return False
 
 
-def get_active_cooldown(user_id: str | int | None):
+def get_active_cooldown(user_id):
+    from database import weekly_campaign_bounds
     if is_admin_user(user_id):
         return None
-
-    user_id_str = str(user_id)
-
+    now = datetime.datetime.utcnow()
+    _, start, end = weekly_campaign_bounds(now)
+    if not start <= now < end:
+        return None
     db = SessionLocal()
-
     try:
-        query = (
-            db.query(Spin)
-            .filter(Spin.user_id == user_id_str)
-        )
-
-        reset_time = get_spin_blocks_reset_time(db)
-
-        if reset_time is not None:
-            query = query.filter(Spin.datetime >= reset_time)
-
-        last_spin = (
-            query
-            .order_by(Spin.datetime.desc())
-            .first()
-        )
-
-        if not last_spin:
-            return None
-
-        now = datetime.datetime.utcnow()
-        cooldown_until = last_spin.datetime + datetime.timedelta(
-            days=SPIN_COOLDOWN_DAYS
-        )
-
-        if now >= cooldown_until:
-            return None
-
-        return cooldown_until - now
-
+        prior = db.query(Spin).filter(Spin.user_id == str(user_id), Spin.datetime >= start, Spin.datetime < end).first()
+        return start + datetime.timedelta(days=7) - now if prior else None
     finally:
         db.close()
 
@@ -521,3 +495,34 @@ async def shutdown_bot():
 
     if bot:
         await bot.session.close()
+
+class CouponUpload(StatesGroup):
+    waiting_photo = State()
+
+@router.message(F.text.in_({"/coupon_pod", "/coupon_liquid"}))
+async def coupon_upload_start(message: Message, state: FSMContext):
+    if not is_admin_user(message.from_user.id):
+        return
+    await state.set_state(CouponUpload.waiting_photo)
+    await state.update_data(coupon_sector=4 if message.text == "/coupon_pod" else 2)
+    await message.answer("Надішли фото купона.")
+
+@router.message(CouponUpload.waiting_photo, F.photo)
+async def coupon_upload_photo(message: Message, state: FSMContext):
+    from database import AppSetting
+    if not is_admin_user(message.from_user.id):
+        return
+    data = await state.get_data()
+    key = f"coupon_file_{data['coupon_sector']}"
+    db = SessionLocal()
+    try:
+        row = db.query(AppSetting).filter_by(key=key).first()
+        if row is None:
+            db.add(AppSetting(key=key,value=message.photo[-1].file_id))
+        else:
+            row.value = message.photo[-1].file_id
+        db.commit()
+    finally:
+        db.close()
+    await state.clear()
+    await message.answer("Купон збережено для наступних видач.")
