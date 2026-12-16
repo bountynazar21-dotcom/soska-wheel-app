@@ -15,19 +15,12 @@ let spinning = false;
 let currentRotation = 0;
 let transitionFallbackTimer = null;
 
-const sectors = [
-  "Vaporesso XROS Mini",
-  "OXVA XLIM GO KIT",
-  "POD Система IBAR Smart Pod Carbon",
-  "Нічого",
-  "Vaporesso XROS 5 MINI",
-  "OXVA XLIM GO Lite"
-];
+const sectors = ["Vaporesso XROS Mini","OXVA XLIM GO KIT","Знижка −30% на рідину","OXVA XLIM PRO 4","Знижка −20% на POD","Vaporesso XROS 5 MINI"];
 
 const SECTOR_ANGLE = 360 / sectors.length;
 
-const SAFE_CENTER_OFFSET = SECTOR_ANGLE / 2;
-const POINTER_OFFSET = -5;
+const SAFE_CENTER_OFFSET = 0;
+const POINTER_OFFSET = 0;
 
 function setResult(text, type = "default") {
   if (!res) return;
@@ -75,7 +68,7 @@ function isRealWin(prize, sectorIndex) {
   if (!prize) return false;
   if (prize === "Нічого") return false;
   if (prize === "Помилка") return false;
-  if (sectorIndex === 3) return false;
+
   if (isPrankText(prize)) return false;
 
   return true;
@@ -171,6 +164,12 @@ if (!btn || !pointerRotator) {
     });
 
     const { prize, sector_index, repeat, message } = data;
+    if (repeat || !Number.isInteger(sector_index) || sector_index < 0 || sector_index >= sectors.length) {
+      setResult(message || 'Спробуй пізніше.', 'repeat');
+      spinning = false;
+      btn.disabled = false;
+      return;
+    }
 
     let sectorIndex = 3;
 
