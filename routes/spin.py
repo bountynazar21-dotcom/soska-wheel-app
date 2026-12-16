@@ -245,38 +245,25 @@ def choose_controlled_prize(
     return selected.prize, selected.sector_index, selected
 
 
-async def check_channel_subscription(user_id_str: str, is_admin: bool) -> bool:
-    """
-    Перевіряє підписку на канал перед прокруткою.
-    Адмінів пропускаємо без перевірки.
-    """
-
+async def check_channel_subscription(user_id_str: str, is_admin: bool):
     if is_admin:
         return True
-
     if not user_id_str.isdigit():
         return False
-
-    try:
-        bot, _ = get_bot_and_dispatcher()
-
-        member = await bot.get_chat_member(
-            chat_id=CHANNEL_USERNAME,
-            user_id=int(user_id_str),
-        )
-
-        return member.status in {
-            "creator",
-            "administrator",
-            "member",
-            "restricted",
-        }
-
-    except Exception as e:
-        logging.error(
-            f"Failed to check channel subscription for user {user_id_str}: {e}"
-        )
-        return False
+    bot, _ = get_bot_and_dispatcher()
+    for attempt in range(2):
+        try:
+            member = await asyncio.wait_for(bot.get_chat_member(chat_id=CHANNEL_USERNAME, user_id=int(user_id_str)), timeout=5)
+            if member.status in {"creator", "administrator", "member"}:
+                return True
+            if member.status == "restricted":
+                return bool(getattr(member, "is_member", False))
+            return False
+        except Exception:
+            logging.exception("Subscription check failed for %s attempt %s", user_id_str, attempt+1)
+            if attempt == 0:
+                await asyncio.sleep(0.35)
+    return None
 
 
 async def notify_admins(
@@ -734,10 +721,15 @@ async def weekly_spin(request: Request):
     data = await request.json()
     uid = verified_user(data.get("initData", ""))
     if uid is None:
+        logging.warning("Spin rejected: invalid or expired Telegram initData")
         return rejected("Відкрий колесо через Telegram ще раз.")
     admin = int(uid) in ADMINS
-    if not await check_channel_subscription(uid, admin):
-        return rejected("Спочатку підпишись на канал.")
+    subscribed = await check_channel_subscription(uid, admin)
+    if subscribed is None:
+        return rejected("Telegram тимчасово не підтвердив підписку. Натисни «Крутити» ще раз.")
+    if not subscribed:
+        logging.info("Spin rejected: channel membership absent for %s", uid)
+        return rejected("Спочатку підпишись на канал. Якщо вже підписався, повернись у бот і натисни «Я підписався».")
     async with PRIZE_DISTRIBUTION_LOCK:
         db = SessionLocal()
         try:
