@@ -243,6 +243,70 @@ async def reset_spin_blocks_command(message: Message) -> None:
     )
 
 
+
+@router.message(F.text.startswith("/test_start"))
+async def beta_start(message: Message, state: FSMContext):
+    import json
+    import secrets
+    from database import AppSetting
+    if not is_admin_user(message.from_user.id):
+        return
+    users = list(dict.fromkeys((message.text or "").split()[1:]))
+    if not 1 <= len(users) <= 20 or not all(u.isdigit() for u in users):
+        await message.answer("Формат: /test_start ID1 ID2 ... (1–20 учасників)")
+        return
+    await state.clear()
+    session = {"id":secrets.token_hex(8),"users":users,"ends":(datetime.datetime.utcnow()+datetime.timedelta(minutes=30)).isoformat()}
+    db = SessionLocal()
+    try:
+        row = db.query(AppSetting).filter_by(key="beta_session").first()
+        if row:
+            row.value = json.dumps(session)
+        else:
+            db.add(AppSetting(key="beta_session",value=json.dumps(session)))
+        db.commit()
+    finally:
+        db.close()
+    await message.answer(f"Тест відкрито на 30 хвилин. Учасників: {len(users)}. Реальних призів немає.")
+
+@router.message(F.text == "/test_stop")
+async def beta_stop(message: Message):
+    import json
+    from database import AppSetting
+    if not is_admin_user(message.from_user.id):
+        return
+    db = SessionLocal()
+    try:
+        row = db.query(AppSetting).filter_by(key="beta_session").first()
+        if row:
+            session = json.loads(row.value)
+            session["ends"] = datetime.datetime.utcnow().isoformat()
+            row.value = json.dumps(session)
+            db.commit()
+    finally:
+        db.close()
+    await message.answer("Тест завершено.")
+
+@router.message(F.text == "/test_stats")
+async def beta_stats(message: Message):
+    import json
+    from database import AppSetting
+    if not is_admin_user(message.from_user.id):
+        return
+    db = SessionLocal()
+    try:
+        row = db.query(AppSetting).filter_by(key="beta_session").first()
+        if not row:
+            result = "Тест ще не створено."
+        else:
+            session = json.loads(row.value)
+            count = db.query(AppSetting).filter(AppSetting.key.like(f"beta_spin:{session['id']}:%")).count()
+            result = f"Тестових прокруток: {count}. Учасників у списку: {len(session['users'])}."
+    finally:
+        db.close()
+    await message.answer(result)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
