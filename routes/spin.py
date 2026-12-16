@@ -411,8 +411,9 @@ async def notify_user_win(
         logging.error(f"Failed to send win message to user {user_id_str}: {e}")
 
 
-@router.post("/spin")
-async def spin(request: Request):
+# Legacy implementation retained during migration.
+
+async def legacy_spin(request: Request):
     data = await request.json()
 
     username = data.get("username") or "unknown"
@@ -678,5 +679,148 @@ async def spin(request: Request):
                 }
             )
 
+        finally:
+            db.close()
+
+# Weekly engine. Not exposed to production until the redesign branch is merged.
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from urllib.parse import parse_qsl
+from config import BOT_TOKEN, WEEKLY_PRIZES
+from database import (
+    WeeklyGift, WeeklyCoupon, ReferralBonus, AppSetting,
+    ensure_weekly_campaign, weekly_campaign_bounds,
+)
+
+def verified_user(init_data):
+    try:
+        pairs = parse_qsl(init_data, strict_parsing=True)
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            return None
+        signature = fields.pop("hash")
+        check = "\n".join(f"{k}={v}" for k,v in sorted(fields.items()))
+        key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        expected = hmac.new(key, check.encode(), hashlib.sha256).hexdigest()
+        age = time.time() - int(fields["auth_date"])
+        if not hmac.compare_digest(signature, expected) or not -60 <= age <= 86400:
+            return None
+        return str(json.loads(fields["user"])["id"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+def rejected(message):
+    return JSONResponse({"prize": None, "sector_index": None, "repeat": True, "message": message})
+
+@router.post("/spin")
+async def weekly_spin(request: Request):
+    data = await request.json()
+    uid = verified_user(data.get("initData", ""))
+    if uid is None:
+        return rejected("Відкрий колесо через Telegram ще раз.")
+    admin = int(uid) in ADMINS
+    if not await check_channel_subscription(uid, admin):
+        return rejected("Спочатку підпишись на канал.")
+    async with PRIZE_DISTRIBUTION_LOCK:
+        db = SessionLocal()
+        try:
+            now = datetime.datetime.utcnow()
+            beta = db.query(AppSetting).filter_by(key="beta_session").first()
+            if beta:
+                session = json.loads(beta.value)
+                if now < datetime.datetime.fromisoformat(session["ends"]):
+                    if session["users"] and uid not in session["users"] and not admin:
+                        return rejected("Зараз триває закритий тест.")
+                    if db.bind.dialect.name == "postgresql":
+                        from sqlalchemy import text
+                        db.execute(text("SELECT pg_advisory_xact_lock(72419302)"))
+                    test_key = f"beta_spin:{session['id']}:{uid}"
+                    if db.query(AppSetting).filter_by(key=test_key).first():
+                        return rejected("Тестову прокрутку вже використано.")
+                    if not db.query(Lead).filter_by(user_id=uid).first():
+                        return rejected("Спочатку пройди реєстрацію.")
+                    sector = secrets.randbelow(6)
+                    db.add(AppSetting(key=test_key,value=str(sector)))
+                    db.commit()
+                    bot, _ = get_bot_and_dispatcher()
+                    try:
+                        await bot.send_message(int(uid), "ТЕСТ: результат прокрутки. Реальний приз або купон не видається.")
+                    except Exception:
+                        logging.exception("Beta notification failed")
+                    return JSONResponse({"prize":"ТЕСТ — без реального виграшу","sector_index":sector,"repeat":False,"message":"Тестова прокрутка"})
+            key, start, end = weekly_campaign_bounds(now)
+            if not admin and not start <= now < end:
+                return rejected("Розіграш щоп’ятниці з 09:00 до 20:00 за Києвом.")
+            lead = db.query(Lead).filter_by(user_id=uid).first()
+            if lead is None:
+                return rejected("Спочатку пройди реєстрацію.")
+            if admin:
+                p = secrets.choice(WEEKLY_PRIZES)
+                return JSONResponse({"prize":p["prize"], "sector_index":p["sector_index"], "repeat":False, "message":"Тест адміністратора"})
+            campaign = ensure_weekly_campaign(db, now)
+            prior = db.query(Spin).filter(Spin.user_id == uid, Spin.datetime >= start, Spin.datetime < end).first()
+            bonus = None
+            if prior:
+                bonus = db.query(ReferralBonus).filter_by(referrer_user_id=uid,is_used=False).order_by(ReferralBonus.id).with_for_update().first()
+                if bonus is None:
+                    return rejected("Основну прокрутку використано. Запроси друга для бонусної спроби.")
+            gift = None
+            if not db.query(WeeklyGift).filter_by(campaign_key=key,awarded_user_id=uid).first():
+                gift = db.query(WeeklyGift).filter(WeeklyGift.campaign_key == key, WeeklyGift.awarded_user_id.is_(None), WeeklyGift.unlock_at <= now).order_by(WeeklyGift.unlock_at).with_for_update().first()
+            coupon = None
+            if gift:
+                sector = gift.sector_index
+                gift.awarded_user_id = uid
+                gift.awarded_at = now
+            else:
+                if db.query(WeeklyCoupon).filter_by(campaign_key=key,user_id=uid).first():
+                    if bonus:
+                        bonus.is_used = True
+                        bonus.used_at = now
+                        db.add(Spin(username=lead.username,user_id=uid,prize="Без повторного купона",datetime=now))
+                        db.commit()
+                    return rejected("Цього разу подарунок не випав. Купон уже отримано.")
+                if not campaign.coupon_sequence or campaign.coupon_cursor >= len(campaign.coupon_sequence):
+                    seq = ["4"]*3 + ["2"]*7
+                    secrets.SystemRandom().shuffle(seq)
+                    campaign.coupon_sequence = "".join(seq)
+                    campaign.coupon_cursor = 0
+                sector = int(campaign.coupon_sequence[campaign.coupon_cursor])
+                setting = db.query(AppSetting).filter_by(key=f"coupon_file_{sector}").first()
+                if not setting:
+                    return rejected("Купони ще не завантажено. Спробуй пізніше.")
+                campaign.coupon_cursor += 1
+                coupon = WeeklyCoupon(campaign_key=key,user_id=uid,sector_index=sector,file_id=setting.value,issued_at=now,expires_at=start+datetime.timedelta(days=7))
+                db.add(coupon)
+            prize = next(p["prize"] for p in WEEKLY_PRIZES if p["sector_index"] == sector)
+            if bonus:
+                bonus.is_used = True
+                bonus.used_at = now
+            db.add(Spin(username=lead.username,user_id=uid,prize=prize,datetime=now))
+            db.commit()
+            if coupon:
+                try:
+                    bot, _ = get_bot_and_dispatcher()
+                    await bot.send_photo(int(uid),coupon.file_id,caption=f"{prize}\\nДійсний до наступної п’ятниці, 09:00 за Києвом.")
+                    coupon.delivered_at = datetime.datetime.utcnow()
+                    db.commit()
+                except Exception:
+                    logging.exception("Coupon delivery failed")
+            elif gift:
+                try:
+                    bot, _ = get_bot_and_dispatcher()
+                    await bot.send_message(int(uid),f"Вітаємо! Твій подарунок: {prize}")
+                    for aid in ADMINS:
+                        await bot.send_message(aid,f"Переможець: {uid}, приз: {prize}")
+                except Exception:
+                    logging.exception("Gift notification failed")
+            return JSONResponse({"prize":prize,"sector_index":sector,"repeat":False,"message":""})
+        except Exception:
+            db.rollback()
+            logging.exception("Weekly spin failed")
+            return rejected("Сталася помилка. Спробуй пізніше.")
         finally:
             db.close()

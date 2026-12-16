@@ -442,3 +442,78 @@ def get_spin_blocks_reset_time(db) -> datetime.datetime | None:
         return datetime.datetime.fromisoformat(setting.value)
     except Exception:
         return None
+
+# Weekly campaign tables are additive; existing leads and spins remain intact.
+from sqlalchemy import UniqueConstraint, ForeignKey
+
+class WeeklyCampaign(Base):
+    __tablename__ = "weekly_campaigns"
+    key = Column(String, primary_key=True)
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime, nullable=False)
+    coupon_cursor = Column(Integer, nullable=False, default=0)
+    coupon_sequence = Column(String, nullable=False, default="")
+
+class WeeklyGift(Base):
+    __tablename__ = "weekly_gifts"
+    id = Column(Integer, primary_key=True)
+    campaign_key = Column(String, ForeignKey("weekly_campaigns.key"), nullable=False)
+    sector_index = Column(Integer, nullable=False)
+    unlock_at = Column(DateTime, nullable=False)
+    awarded_user_id = Column(String, nullable=True)
+    awarded_at = Column(DateTime, nullable=True)
+    __table_args__ = (
+        UniqueConstraint("campaign_key", "sector_index"),
+        UniqueConstraint("campaign_key", "awarded_user_id"),
+    )
+
+class WeeklyCoupon(Base):
+    __tablename__ = "weekly_coupons"
+    id = Column(Integer, primary_key=True)
+    campaign_key = Column(String, ForeignKey("weekly_campaigns.key"), nullable=False)
+    user_id = Column(String, nullable=False)
+    sector_index = Column(Integer, nullable=False)
+    file_id = Column(String, nullable=False)
+    issued_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    delivered_at = Column(DateTime, nullable=True)
+    __table_args__ = (UniqueConstraint("campaign_key", "user_id"),)
+
+def weekly_campaign_bounds(now=None):
+    from zoneinfo import ZoneInfo
+    from config import WEEKLY_TIMEZONE, WEEKLY_WEEKDAY, WEEKLY_START_HOUR, WEEKLY_END_HOUR
+    utc = datetime.timezone.utc
+    tz = ZoneInfo(WEEKLY_TIMEZONE)
+    now = now or datetime.datetime.now(utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=utc)
+    local = now.astimezone(tz)
+    friday = local.date() - datetime.timedelta(days=(local.weekday() - WEEKLY_WEEKDAY) % 7)
+    start = datetime.datetime.combine(friday, datetime.time(WEEKLY_START_HOUR), tzinfo=tz)
+    end = datetime.datetime.combine(friday, datetime.time(WEEKLY_END_HOUR), tzinfo=tz)
+    return friday.isoformat(), start.astimezone(utc).replace(tzinfo=None), end.astimezone(utc).replace(tzinfo=None)
+
+def ensure_weekly_campaign(db, now=None):
+    """Call inside a transaction. PostgreSQL lock serializes campaign initialization."""
+    import secrets
+    from config import WEEKLY_PRIZES
+    key, start, end = weekly_campaign_bounds(now)
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(72419301)"))
+    campaign = db.query(WeeklyCampaign).filter_by(key=key).with_for_update().first()
+    if campaign is not None:
+        return campaign
+    campaign = WeeklyCampaign(key=key, starts_at=start, ends_at=end, coupon_cursor=0, coupon_sequence="")
+    db.add(campaign)
+    db.flush()
+    sectors = [p["sector_index"] for p in WEEKLY_PRIZES if p["stock"] == 1]
+    rng = secrets.SystemRandom()
+    rng.shuffle(sectors)
+    duration = int((end-start).total_seconds())
+    for i, sector in enumerate(sectors):
+        lower = duration*i//len(sectors)
+        upper = duration*(i+1)//len(sectors)
+        db.add(WeeklyGift(campaign_key=key, sector_index=sector,
+                          unlock_at=start+datetime.timedelta(seconds=rng.randrange(lower, upper))))
+    db.flush()
+    return campaign

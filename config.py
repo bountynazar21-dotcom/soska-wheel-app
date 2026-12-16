@@ -2,14 +2,14 @@ import os
 
 APP_BASE_URL = os.getenv(
     "APP_BASE_URL",
-    "https://soska-wheel-newtt-production.up.railway.app",
+    "https://soska-wheel-app-production.up.railway.app",
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 WEBAPP_URL = os.getenv(
     "WEBAPP_URL",
-    f"{APP_BASE_URL}/static/index.html?v=41",
+    f"{APP_BASE_URL}/static/index.html?v=43",
 )
 
 ADMINS: set[int] = {
@@ -118,3 +118,19 @@ PRANK_TEXT = "Хахах, попався шпіоніро ))"
 
 # Сектор «Нічого» має індекс 3
 PRANK_SECTOR_INDEX = 3
+
+# Weekly redesign configuration (not activated until the new spin engine is ready).
+WEEKLY_TIMEZONE = "Europe/Kyiv"
+WEEKLY_WEEKDAY = 4
+WEEKLY_START_HOUR = 9
+WEEKLY_END_HOUR = 20
+WEEKLY_COUPON_POD_PERCENT = 30
+WEEKLY_COUPON_LIQUID_PERCENT = 70
+WEEKLY_PRIZES = [
+    {"sector_index": 0, "prize": "Vaporesso XROS Mini", "stock": 1},
+    {"sector_index": 1, "prize": "OXVA XLIM GO KIT", "stock": 1},
+    {"sector_index": 2, "prize": "Знижка −30% на рідину", "stock": None},
+    {"sector_index": 3, "prize": "OXVA XLIM PRO 4", "stock": 1},
+    {"sector_index": 4, "prize": "Знижка −20% на POD", "stock": None},
+    {"sector_index": 5, "prize": "Vaporesso XROS 5 MINI", "stock": 1},
+]

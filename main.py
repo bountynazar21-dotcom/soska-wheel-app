@@ -52,7 +52,7 @@ async def ping():
 
 @app.get("/")
 async def root():
-    return RedirectResponse(url="/static/index.html?v=38")
+    return RedirectResponse(url="/static/index.html?v=43")
 
 
 if __name__ == "__main__":
