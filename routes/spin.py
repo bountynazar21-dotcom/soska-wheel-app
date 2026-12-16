@@ -728,6 +728,29 @@ async def weekly_spin(request: Request):
         db = SessionLocal()
         try:
             now = datetime.datetime.utcnow()
+            beta = db.query(AppSetting).filter_by(key="beta_session").first()
+            if beta:
+                session = json.loads(beta.value)
+                if now < datetime.datetime.fromisoformat(session["ends"]):
+                    if uid not in session["users"] and not admin:
+                        return rejected("Зараз триває закритий тест.")
+                    if db.bind.dialect.name == "postgresql":
+                        from sqlalchemy import text
+                        db.execute(text("SELECT pg_advisory_xact_lock(72419302)"))
+                    test_key = f"beta_spin:{session['id']}:{uid}"
+                    if db.query(AppSetting).filter_by(key=test_key).first():
+                        return rejected("Тестову прокрутку вже використано.")
+                    if not db.query(Lead).filter_by(user_id=uid).first():
+                        return rejected("Спочатку пройди реєстрацію.")
+                    sector = secrets.randbelow(6)
+                    db.add(AppSetting(key=test_key,value=str(sector)))
+                    db.commit()
+                    bot, _ = get_bot_and_dispatcher()
+                    try:
+                        await bot.send_message(int(uid), "ТЕСТ: результат прокрутки. Реальний приз або купон не видається.")
+                    except Exception:
+                        logging.exception("Beta notification failed")
+                    return JSONResponse({"prize":"ТЕСТ — без реального виграшу","sector_index":sector,"repeat":False,"message":"Тестова прокрутка"})
             key, start, end = weekly_campaign_bounds(now)
             if not admin and not start <= now < end:
                 return rejected("Розіграш щоп’ятниці з 09:00 до 20:00 за Києвом.")
