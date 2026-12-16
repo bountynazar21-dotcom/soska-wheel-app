@@ -344,6 +344,42 @@ async def admin_reports(message: Message):
         db.close()
     await message.answer(result)
 
+
+@router.message(F.text.in_({"/pause", "/resume"}))
+async def admin_pause(message: Message):
+    if not is_admin_user(message.from_user.id):
+        return
+    if message.text == "/pause":
+        await message.answer("Призупинити реальний розіграш?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Підтвердити", callback_data="weekly_pause_confirm"), InlineKeyboardButton(text="Скасувати", callback_data="weekly_pause_cancel")]]))
+    else:
+        await set_weekly_pause(False)
+        await message.answer("Розіграш відновлено за звичайним графіком.")
+
+async def set_weekly_pause(paused):
+    from database import AppSetting
+    db = SessionLocal()
+    try:
+        row = db.query(AppSetting).filter_by(key="weekly_paused").first()
+        if row is None:
+            db.add(AppSetting(key="weekly_paused", value="1" if paused else "0"))
+        else:
+            row.value = "1" if paused else "0"
+        db.commit()
+    finally:
+        db.close()
+
+@router.callback_query(F.data.in_({"weekly_pause_confirm", "weekly_pause_cancel"}))
+async def admin_pause_confirm(callback: CallbackQuery):
+    if not is_admin_user(callback.from_user.id):
+        await callback.answer("Немає доступу.", show_alert=True)
+        return
+    if callback.data == "weekly_pause_confirm":
+        await set_weekly_pause(True)
+        await callback.message.edit_text("Реальний розіграш призупинено.")
+    else:
+        await callback.message.edit_text("Скасовано.")
+    await callback.answer()
+
 @router.message(CommandStart(ignore_case=True))
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
