@@ -252,8 +252,8 @@ async def beta_start(message: Message, state: FSMContext):
     if not is_admin_user(message.from_user.id):
         return
     users = list(dict.fromkeys((message.text or "").split()[1:]))
-    if not 1 <= len(users) <= 20 or not all(u.isdigit() for u in users):
-        await message.answer("Формат: /test_start ID1 ID2 ... (1–20 учасників)")
+    if len(users) > 20 or not all(u.isdigit() for u in users):
+        await message.answer("Формат: /test_start (відкритий тест) або /test_start ID1 ID2")
         return
     await state.clear()
     session = {"id":secrets.token_hex(8),"users":users,"ends":(datetime.datetime.utcnow()+datetime.timedelta(minutes=30)).isoformat()}
@@ -267,7 +267,7 @@ async def beta_start(message: Message, state: FSMContext):
         db.commit()
     finally:
         db.close()
-    await message.answer(f"Тест відкрито на 30 хвилин. Учасників: {len(users)}. Реальних призів немає.")
+    await message.answer(f"Тест відкрито на 30 хвилин. Режим: {len(users) if users else 'відкритий'}. Реальних призів немає.")
 
 @router.message(F.text == "/test_stop")
 async def beta_stop(message: Message):
